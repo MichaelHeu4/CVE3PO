@@ -138,6 +138,7 @@ urlpatterns = [
         name="remove_host_from_software",
     ),
     path("ai/dashboard/", views.ki_dashboard, name="ai_dashboard"),
+    path("ai/dashboard/stats/", views.ai_dashboard_stats, name="ai_dashboard_stats"),
     path("ai/jobs/", views.ai_triage_jobs, name="ai_triage_jobs"),
     path("ai/jobs/<int:pk>/cancel/", views.cancel_triage_job, name="cancel_triage_job"),
     path("ai/jobs/<int:pk>/dismiss/", views.dismiss_triage_job, name="dismiss_triage_job"),
