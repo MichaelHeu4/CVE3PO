@@ -127,3 +127,28 @@ class FindingTriageProgressTests(TestCase):
         self.assertEqual(self.client.post(reverse("cancel_triage_job", args=[job.pk])).status_code, 302)
         job.refresh_from_db()
         self.assertEqual(job.status, "running")
+
+    def test_dashboard_stats_and_queue_use_same_active_scope_and_refresh(self):
+        from .views import _finding_triage_ids
+        pending = self.finding(cve_id="CVE-2026-6001", ai_result="tbd")
+        stale = self.finding(cve_id="CVE-2026-6002", ai_result="Act", ai_last_criticality="Low")
+        fresh = self.finding(cve_id="CVE-2026-6003", ai_result="Track", ai_last_criticality="High")
+        for status in ("fixed", "false_positive", "risk_accepted"):
+            self.finding(cve_id="CVE-2026-6004", status=status, ai_result="Act")
+        response = self.client.get(reverse("ai_dashboard"))
+        self.assertEqual(response.context["active_total"], 3)
+        self.assertEqual(response.context["triaged_vulns"], 2)
+        self.assertEqual(response.context["not_triaged_vulns"], 1)
+        self.assertEqual(response.context["action_required"], 1)
+        self.assertEqual({v.pk for v in response.context["all_vulns"]}, {pending.pk, stale.pk, fresh.pk})
+        self.assertEqual(set(_finding_triage_ids()), {pending.pk, stale.pk})
+        stats = self.client.get(reverse("ai_dashboard_stats"))
+        self.assertEqual(stats["Cache-Control"], "no-store")
+        self.assertEqual(stats.json(), {"total": 3, "triaged": 2, "not_triaged": 1, "action_required": 1, "avg_seconds": 0.0})
+        Vulnerability.objects.filter(pk=pending.pk).update(ai_result="Act", ai_proc_time=2000)
+        stats = self.client.get(reverse("ai_dashboard_stats")).json()
+        self.assertEqual((stats["total"], stats["triaged"], stats["not_triaged"], stats["action_required"], stats["avg_seconds"]), (3, 3, 0, 2, 2.0))
+
+    def test_dashboard_stats_require_login(self):
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse("ai_dashboard_stats")).status_code, 302)

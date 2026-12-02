@@ -13,6 +13,7 @@
 <div id="triage-jobs" class="mb-4" aria-live="polite">{% include 'vuln_manager/partials/_ai_triage_jobs.html' %}</div>
 <script>
 (function () {
+    let statsPending = false;
     async function refreshJobs() {
         if (document.querySelector('#triage-jobs details[open]') || document.getElementById('triage-jobs').contains(document.activeElement)) return;
         try {
@@ -20,24 +21,55 @@
             if (response.ok && !response.redirected) document.getElementById('triage-jobs').innerHTML = await response.text();
         } catch (error) { /* Retain the last visible status until the next refresh. */ }
     }
+    async function refreshStats() {
+        if (statsPending) return;
+        statsPending = true;
+        const status = document.getElementById('ai-stats-status');
+        try {
+            const response = await fetch("{% url 'ai_dashboard_stats' %}", {headers: {'X-Requested-With': 'XMLHttpRequest'}, cache: 'no-store'});
+            if (!response.ok || response.redirected) throw new Error('Stats unavailable');
+            const stats = await response.json();
+            for (const [id, value] of Object.entries({
+                'ai-triaged': stats.triaged, 'ai-total': stats.total,
+                'ai-not-triaged': stats.not_triaged, 'ai-action-required': stats.action_required,
+                'ai-action-total': stats.total, 'ai-avg-time': stats.avg_seconds
+            })) {
+                const element = document.getElementById(id);
+                if (element && typeof value === 'number') element.textContent = value;
+            }
+            const action = document.getElementById('ai-action-required');
+            if (action) {
+                action.classList.toggle('text-tertiary', stats.action_required > 0);
+                action.classList.toggle('text-on-surface', stats.action_required === 0);
+            }
+            if (status) status.textContent = 'Counters updated';
+        } catch (error) {
+            if (status) status.textContent = 'Update failed; showing the last available counters';
+        } finally {
+            statsPending = false;
+        }
+    }
     setInterval(refreshJobs, 5000);
+    setInterval(refreshStats, 5000);
 }());
 </script>
 
 <!-- Stat strip -->
+<p id="ai-stats-status" class="text-[11px] text-outline mb-2" role="status">Active finding counters update every 5 seconds.</p>
 <div class="grid grid-cols-1 md:grid-cols-3 bg-surface-container border border-outline-variant rounded-md mb-4">
     <div class="p-4 border-b md:border-b-0 md:border-r border-outline-variant">
-        <p class="text-[11px] text-outline mb-2">Auto-triaged</p>
-        <div class="flex items-baseline gap-1.5 tabular-nums"><span class="text-[26px] font-bold text-on-surface">{{ triaged_vulns }}</span><span class="text-[11px] text-outline">/ {{ all_vulns.paginator.count }}</span></div>
+        <p class="text-[11px] text-outline mb-2">AI result available · active findings</p>
+        <div class="flex items-baseline gap-1.5 tabular-nums"><span id="ai-triaged" class="text-[26px] font-bold text-on-surface">{{ triaged_vulns }}</span><span class="text-[11px] text-outline">/ <span id="ai-total">{{ active_total }}</span></span></div>
+        <p class="mt-1 text-[11px] text-outline"><span id="ai-not-triaged">{{ not_triaged_vulns }}</span> active findings without an AI result</p>
     </div>
     <div class="p-4 border-b md:border-b-0 md:border-r border-outline-variant">
-        <p class="text-[11px] text-outline mb-2">Action required</p>
-        <div class="flex items-baseline gap-1.5 tabular-nums"><span class="text-[26px] font-bold {% if action_required %}text-tertiary{% else %}text-on-surface{% endif %}">{{ action_required }}</span><span class="text-[11px] text-outline">/ {{ all_vulns.paginator.count }}</span></div>
+        <p class="text-[11px] text-outline mb-2">Action required (Act) · active findings</p>
+        <div class="flex items-baseline gap-1.5 tabular-nums"><span id="ai-action-required" class="text-[26px] font-bold {% if action_required %}text-tertiary{% else %}text-on-surface{% endif %}">{{ action_required }}</span><span class="text-[11px] text-outline">/ <span id="ai-action-total">{{ active_total }}</span></span></div>
     </div>
     <div class="p-4">
         <p class="text-[11px] text-outline mb-2">Model</p>
         <div class="text-base font-semibold text-on-surface truncate">{{ ai.model }}</div>
-        <p class="mt-2 text-[11px] text-outline">Avg {{ ai.proc_time }}s / alert</p>
+        <p class="mt-2 text-[11px] text-outline">Avg <span id="ai-avg-time">{{ ai.proc_time }}</span>s / active finding with timing</p>
     </div>
 </div>
 
@@ -47,7 +79,7 @@
         <div class="card-head">
             <div>
                 <h3 class="card-title">Triage queue</h3>
-                <p class="card-note mt-0.5">Findings and their current AI assessments</p>
+                <p class="card-note mt-0.5">Active findings and their AI assessments · refresh the page to update this list</p>
             </div>
             <form action="{% url 'do_triage' %}" method="post">
                 {% csrf_token %}

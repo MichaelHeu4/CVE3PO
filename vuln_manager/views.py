@@ -1877,6 +1877,31 @@ def ai_triage_jobs(request):
 
 
 @login_required
+def ai_dashboard_stats(request):
+    stats = _ai_dashboard_stats()
+    response = JsonResponse(stats)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def _active_triage_findings():
+    return Vulnerability.objects.exclude(status__in=["fixed", "false_positive", "risk_accepted"])
+
+
+def _ai_dashboard_stats():
+    totals = _active_triage_findings().aggregate(
+        total=Count("pk"),
+        triaged=Count("pk", filter=~Q(ai_result="tbd")),
+        action_required=Count("pk", filter=Q(ai_result="Act")),
+        avg_proc_time=Avg("ai_proc_time", filter=Q(ai_proc_time__gt=0)),
+    )
+    return {"total": totals["total"], "triaged": totals["triaged"],
+            "not_triaged": totals["total"] - totals["triaged"],
+            "action_required": totals["action_required"],
+            "avg_seconds": round((totals["avg_proc_time"] or 0) / 1000, 2)}
+
+
+@login_required
 def ki_dashboard(request):
     mark_interrupted_triage_jobs()
     selected_vuln_id = request.GET.get("selected_vuln")
@@ -1884,14 +1909,8 @@ def ki_dashboard(request):
     if selected_vuln_id:
         selected_vuln = get_object_or_404(Vulnerability, pk=selected_vuln_id)
 
-    all_vulns_query = (
-        Vulnerability.objects.exclude(status="false_positive")
-        .distinct()
-    )
-
-    # AI Stats
-    triaged_vulns = all_vulns_query.exclude(ai_result="tbd").count()
-    action_required = all_vulns_query.filter(ai_result="Act").count()
+    all_vulns_query = _active_triage_findings()
+    stats = _ai_dashboard_stats()
 
     all_vulns_query = all_vulns_query.annotate(sev_score=_severity_order_case())
     all_vulns_query, sort = apply_sort(
@@ -1906,13 +1925,6 @@ def ki_dashboard(request):
         default_key="severity",
         default_dir="desc",
     )
-    avg_proc_time_ms = (
-        Vulnerability.objects.filter(ai_proc_time__gt=0).aggregate(Avg("ai_proc_time"))[
-            "ai_proc_time__avg"
-        ]
-        or 0
-    )
-
     # Pagination
     paginator = Paginator(all_vulns_query, 25)  # 25 per page
     page_number = request.GET.get("page")
@@ -1926,12 +1938,14 @@ def ki_dashboard(request):
         model_label = f"Azure AI · {settings_obj.ai_azure_model or 'N/A'}"
     else:
         model_label = f"OpenRouter · {settings_obj.ai_openrouter_model or 'N/A'}"
-    ai = {"model": model_label, "proc_time": round(avg_proc_time_ms / 1000, 2)}
+    ai = {"model": model_label, "proc_time": stats["avg_seconds"]}
     context = {
         "triage_jobs": AITriageJob.objects.filter(dismissed=False).select_related("started_by").order_by("-started_at", "-id")[:10],
-        "triaged_vulns": triaged_vulns,
+        "triaged_vulns": stats["triaged"],
+        "active_total": stats["total"],
+        "not_triaged_vulns": stats["not_triaged"],
         "all_vulns": all_vulns,
-        "action_required": action_required,
+        "action_required": stats["action_required"],
         "ai": ai,
         "ai_module_active": ai_extension.is_active,
         "selected_vuln": selected_vuln,
@@ -2800,7 +2814,7 @@ def _run_tracked_triage(job_id, get_items, model, callback):
 
 
 def _finding_triage_ids():
-    active = Vulnerability.objects.exclude(status__in=["fixed", "false_positive", "risk_accepted"])
+    active = _active_triage_findings()
     ids = []
     for vuln in active.select_related("host", "software").prefetch_related("software__hosts").order_by("pk"):
         if vuln.ai_result == "tbd":
